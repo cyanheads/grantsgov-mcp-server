@@ -1,6 +1,6 @@
 # grantsgov-mcp-server - Directory Structure
 
-Generated on: 2026-10-26 18:03:22
+Generated on: 2026-12-15 00:31:36
 
 ```text
 grantsgov-mcp-server/
@@ -148,7 +148,8 @@ grantsgov-mcp-server/
 │   │       │   ├── grantsgov-search-opportunities.tool.ts
 │   │       │   └── index.ts
 │   │       ├── input-schemas.ts
-│   │       └── render.ts
+│   │       ├── render.ts
+│   │       └── revision-history.ts
 │   ├── services/
 │   │   └── grants-gov/
 │   │       ├── grants-gov-service.ts
@@ -208,6 +209,7 @@ grantsgov-mcp-server/
 ├── server.json
 ├── tsconfig.build.json
 ├── tsconfig.json
+├── tsconfig.scripts.json
 └── vitest.config.ts
 ```
 
