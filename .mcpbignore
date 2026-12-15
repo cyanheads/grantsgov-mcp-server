@@ -5,6 +5,8 @@
 # skills this server publishes to installing agents.
 .env*
 .mcpregistry_*
+/.tsbuildinfo*
+/.vitest/
 /node_modules/.vitest-cache/
 /.claude/
 /.agents/
