@@ -34,6 +34,13 @@ import type {
 } from '@/services/grants-gov/types.js';
 import { OPPORTUNITY_NUMBER_INPUT, optionalList } from '../input-schemas.js';
 import { blockquote, codeSpan, inline, tableCell, urlLink } from '../render.js';
+import {
+  HISTORY_CAP,
+  Revision,
+  revisionChanges,
+  revisionHistory,
+  revisionNote,
+} from '../revision-history.js';
 
 const MAX_IDENTIFIERS = 5;
 const MAX_QUEUED_IDENTIFIERS = 50;
@@ -51,8 +58,21 @@ const PAGE_SIZES = {
   eligibility_offset: ELIGIBILITY_CAP,
   funding_category_explanation_offset: CATEGORY_EXPLANATION_CAP,
   related_opportunity_offset: RELATED_CAP,
+  history_offset: HISTORY_CAP,
 } as const;
 const PageOffsets = z.object({
+  include_history: z
+    .boolean()
+    .optional()
+    .describe('Include earlier revision summaries, newest revision first. Defaults to false.'),
+  history_offset: z
+    .number()
+    .int()
+    .nonnegative()
+    .optional()
+    .describe(
+      'Zero-based position among earlier revisions, default 0. Requires include_history: true. Page size 10.',
+    ),
   attachment_offset: z
     .number()
     .int()
@@ -98,31 +118,41 @@ const PageOffsets = z.object({
 });
 type PageOffset = keyof typeof PAGE_SIZES;
 type Offsets = z.infer<typeof PageOffsets>;
-const Page = z.object({
-  offset: z.number().int().describe('Requested zero-based offset.'),
-  total: z
-    .number()
-    .int()
-    .optional()
-    .describe('Full normalized character or item count. Omitted for an absent narrative.'),
-  next_offset: z
-    .number()
-    .int()
-    .optional()
-    .describe('Next offset; absent on the final or past-end page.'),
-  continuation: z
-    .object({
-      tool: z.literal('grantsgov_get_opportunity').describe('Tool to call.'),
-      arguments: PageOffsets.extend({
-        opportunity_ids: z
-          .array(z.number().int())
-          .length(1)
-          .describe('The single opportunity to continue.'),
-      }).describe('Executable arguments advancing only this section.'),
-    })
-    .optional()
-    .describe('Next call for this section; other offsets default to zero.'),
-});
+function pageSchema<const T extends z.core.$ZodShape>(offsets: T) {
+  return z.object({
+    offset: z.number().int().describe('Requested zero-based offset.'),
+    total: z
+      .number()
+      .int()
+      .optional()
+      .describe(
+        'Full normalized character or available item count. Omitted for an absent narrative or unavailable history.',
+      ),
+    next_offset: z
+      .number()
+      .int()
+      .optional()
+      .describe('Next offset; absent on the final or past-end page.'),
+    continuation: z
+      .object({
+        tool: z.literal('grantsgov_get_opportunity').describe('Tool to call.'),
+        arguments: z
+          .object({
+            ...offsets,
+            opportunity_ids: z
+              .array(z.number().int())
+              .length(1)
+              .describe('The single opportunity to continue.'),
+          })
+          .describe('Executable arguments advancing only this section.'),
+      })
+      .optional()
+      .describe('Next call for this section; other offsets default to zero.'),
+  });
+}
+const historyKeys = { history_offset: true, include_history: true } as const;
+const Page = pageSchema(PageOffsets.omit(historyKeys).shape);
+const HistoryPage = pageSchema(PageOffsets.pick(historyKeys).shape);
 
 /** A numeric id, as a number or a digit string (search rows emit `"363423"`). */
 const OPPORTUNITY_ID_INPUT = z
@@ -240,7 +270,13 @@ const OpportunityRecord = z
       .number()
       .int()
       .describe(
-        'Earlier revisions of the synopsis and forecast (the history itself is not returned).',
+        'Reported earlier synopsis and forecast revisions, independent of available history rows.',
+      ),
+    revision_history: z
+      .array(Revision)
+      .optional()
+      .describe(
+        'Up to 10 past revisions, descending by revision number. Omitted unless requested and available.',
       ),
     last_revision_note: z
       .string()
@@ -262,6 +298,16 @@ const OpportunityRecord = z
         eligibility_offset: Page.describe('Eligibility character page.'),
         funding_category_explanation_offset: Page.describe('Category explanation character page.'),
         related_opportunity_offset: Page.describe('Related opportunity page.'),
+        history_offset: HistoryPage.extend({
+          incomplete: z
+            .literal(true)
+            .optional()
+            .describe(
+              'Grants.gov reported more revisions than are available or supplied unusable rows.',
+            ),
+        })
+          .optional()
+          .describe('Earlier revision page when include_history is true.'),
       })
       .describe(
         'Independent bounded pages; execute each continuation literally to retrieve its remaining section.',
@@ -503,42 +549,6 @@ function cap(
   return { text: value.slice(offset, offset + max), truncated: offset > 0 || value.length > max };
 }
 
-/** Explicit source-to-output names for latest-revision metadata. */
-const REVISION_FIELDS: Readonly<Record<string, string>> = {
-  responseDate: 'close_date',
-  responseDateStr: 'close_date',
-  responseDateDesc: 'close_date_explanation',
-  applicantTypes: 'applicant_types',
-  applicantEligibilityDesc: 'eligibility_narrative',
-  agencyContactEmail: 'agency_contact.email',
-  agencyContactName: 'agency_contact.name',
-  agencyContactPhone: 'agency_contact.phone',
-  agencyContactDesc: 'agency_contact.details',
-  agencyContactEmailDesc: 'agency_contact.details',
-  synopsisDesc: 'description',
-  forecastDesc: 'description',
-  awardCeiling: 'award_ceiling_usd',
-  awardFloor: 'award_floor_usd',
-  estimatedFunding: 'estimated_total_funding_usd',
-  numberOfAwards: 'expected_awards',
-  costSharing: 'cost_sharing_required',
-  fundingActivityCategories: 'funding_categories',
-  fundingActivityCategoryDesc: 'funding_category_explanation',
-  fundingInstruments: 'funding_instruments',
-  fundingDescLinkUrl: 'additional_info_url',
-  fundingDescLinkDesc: 'additional_info_label',
-  postingDateStr: 'posted_date',
-  archiveDateStr: 'archive_date',
-  lastUpdatedDate: 'last_updated',
-  estApplicationResponseDate: 'close_date',
-  estApplicationResponseDateStr: 'close_date',
-  estApplicationResponseDateDesc: 'close_date_explanation',
-  estSynopsisPostingDateStr: 'forecast_estimates.est_post_date',
-  estAwardDateStr: 'forecast_estimates.est_award_date',
-  estProjectStartDateStr: 'forecast_estimates.est_project_start_date',
-  fiscalYear: 'forecast_estimates.fiscal_year',
-};
-
 function codeLabels(entries: readonly RawCodeDescription[] | null | undefined) {
   return (entries ?? []).flatMap((entry) => {
     const code = plain(entry.id);
@@ -576,18 +586,14 @@ function toRecord(
     CATEGORY_EXPLANATION_CAP,
     offsets.funding_category_explanation_offset ?? 0,
   );
-  const revisionNote = text(block.modComments);
-  const changedFields = [
-    ...new Set(
-      (isForecast ? raw.forecastModifiedFields : raw.synopsisModifiedFields)
-        ?.filter((field) => !['revision', 'version', 'createTimeStamp'].includes(field))
-        .map(
-          (field) =>
-            (Object.hasOwn(REVISION_FIELDS, field) ? REVISION_FIELDS[field] : undefined) ??
-            `upstream:${field}`,
-        ),
-    ),
-  ];
+  const latestNote = revisionNote(block.modComments);
+  const changedFields = revisionChanges(
+    isForecast ? raw.forecastModifiedFields : raw.synopsisModifiedFields,
+  );
+  const pastCount = (raw.synopsisHistCount ?? 0) + (raw.forecastHistCount ?? 0);
+  const history = offsets.include_history
+    ? revisionHistory(raw.opportunityHistoryDetails, pastCount, offsets.history_offset ?? 0)
+    : undefined;
 
   const ceiling = parseMoney(block.awardCeiling);
   const floor = parseMoney(block.awardFloor);
@@ -710,7 +716,11 @@ function toRecord(
           next_offset: next,
           continuation: {
             tool: 'grantsgov_get_opportunity' as const,
-            arguments: { opportunity_ids: [id], [key]: next },
+            arguments: {
+              opportunity_ids: [id],
+              ...(key === 'history_offset' && { include_history: true }),
+              [key]: next,
+            },
           },
         }),
     };
@@ -738,8 +748,9 @@ function toRecord(
     ...(postedDate && { posted_date: postedDate }),
     ...(archiveDate && { archive_date: archiveDate }),
     ...(lastUpdated && { last_updated: lastUpdated }),
-    past_revision_count: (raw.synopsisHistCount ?? 0) + (raw.forecastHistCount ?? 0),
-    ...(revisionNote !== undefined && revisionNote !== '.' && { last_revision_note: revisionNote }),
+    past_revision_count: pastCount,
+    ...(history?.rows && { revision_history: history.rows }),
+    ...(latestNote && { last_revision_note: latestNote }),
     ...(changedFields.length > 0 && { last_revision_changed: changedFields }),
     pages: {
       attachment_offset: page('attachment_offset', allAttachments.length),
@@ -751,6 +762,12 @@ function toRecord(
         fullCategoryExplanation?.length,
       ),
       related_opportunity_offset: page('related_opportunity_offset', allRelated.length),
+      ...(history && {
+        history_offset: {
+          ...page('history_offset', history.total),
+          ...(history.incomplete && { incomplete: true as const }),
+        },
+      }),
     },
     money_source: isForecast ? 'forecast' : 'synopsis',
     ...(ceiling !== undefined && { award_ceiling_usd: ceiling }),
@@ -1005,8 +1022,17 @@ function renderRecord(record: OpportunityRecordValue): string[] {
       );
     }
   }
+  if (record.pages.history_offset) {
+    lines.push('', '### Revision history');
+    if (record.pages.history_offset.incomplete)
+      lines.push('Incomplete history. Some earlier revisions are unavailable.');
+    if (record.revision_history)
+      lines.push('```json', JSON.stringify(record.revision_history, null, 2), '```');
+    else lines.push('Revision history unavailable.');
+  }
   lines.push('', '### Retrieval pages');
   for (const [name, page] of Object.entries(record.pages)) {
+    if (!page) continue;
     lines.push(
       `- ${name}: offset ${page.offset}; total ${page.total ?? 'not listed'}${page.total !== undefined && page.offset >= page.total ? '; empty page' : ''}.`,
     );
@@ -1020,7 +1046,7 @@ function renderRecord(record: OpportunityRecordValue): string[] {
 export const grantsgovGetOpportunity = tool('grantsgov_get_opportunity', {
   title: 'Get Grants.gov Opportunity',
   description:
-    'Read the Grants.gov record for up to 5 opportunities, given numeric opportunity ids or opportunity numbers: deadline, funding, eligibility, description, assistance listings, contact, attachments, packages, and latest revision metadata. Lists and narratives are bounded independent pages; follow each record pages continuation to retrieve the remaining section. An opportunity number is resolved across all statuses. A miss or an ambiguous number comes back as an unresolved entry with guidance, not an error.',
+    'Read the Grants.gov record for up to 5 opportunities, given numeric opportunity ids or opportunity numbers: deadline, funding, eligibility, description, assistance listings, contact, attachments, packages, and latest revision metadata. Set include_history to read earlier amendments. Lists and narratives are bounded independent pages; follow each record pages continuation to retrieve the remaining section. An opportunity number is resolved across all statuses. A miss or an ambiguous number comes back as an unresolved entry with guidance, not an error.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
 
   input: z.object({
@@ -1062,6 +1088,12 @@ export const grantsgovGetOpportunity = tool('grantsgov_get_opportunity', {
   },
 
   errors: [
+    {
+      reason: 'history_requires_opt_in',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'history_offset is supplied without include_history set to true.',
+      recovery: 'Set include_history to true or omit history_offset.',
+    },
     {
       reason: 'no_identifiers',
       code: JsonRpcErrorCode.ValidationError,
@@ -1106,6 +1138,12 @@ export const grantsgovGetOpportunity = tool('grantsgov_get_opportunity', {
   ],
 
   async handler(input, ctx) {
+    if (input.history_offset !== undefined && !input.include_history) {
+      throw ctx.fail(
+        'history_requires_opt_in',
+        'history_offset requires include_history to be true.',
+      );
+    }
     const allIds = [...new Set(input.opportunity_ids ?? [])];
     const allNumbers: string[] = [];
     for (const number of input.opportunity_numbers ?? []) {
@@ -1153,7 +1191,10 @@ export const grantsgovGetOpportunity = tool('grantsgov_get_opportunity', {
     ];
     const fetched = new Map<number, FetchResult>(
       await Promise.all(
-        toFetch.map(async (id) => [id, await service.fetchOpportunity(id, ctx)] as const),
+        toFetch.map(
+          async (id) =>
+            [id, await service.fetchOpportunity(id, ctx, input.include_history)] as const,
+        ),
       ),
     );
 

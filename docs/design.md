@@ -13,7 +13,7 @@ Search US federal grant opportunities on Grants.gov and read full opportunity de
 | Name | Description | Key Inputs | Annotations |
 |:-----|:------------|:-----------|:------------|
 | `grantsgov_search_opportunities` | Search federal funding opportunities by keyword, agency, applicant eligibility, funding category/instrument, assistance listing, opportunity number, posting window, or closing window. Returns deadline-first rows plus facet counts for refining. | `keyword`, `statuses`, `agencies`, `eligibilities`, `include_unrestricted`, `include_narrative_eligibility`, `funding_categories`, `funding_instruments`, `assistance_listing`, `opportunity_number`, `posted_within_days`, `closing_within_days`, `sort`, `limit`, `offset`, `include_facets` | `readOnlyHint: true`, `idempotentHint: true`, `openWorldHint: true` |
-| `grantsgov_get_opportunity` | Accept up to 50 unique identifiers, read the first five, and continue the deferred queue; return deadline, funding, eligibility, narratives, attachments, packages and revision metadata. | `opportunity_ids`, `opportunity_numbers`, `description_offset`, `eligibility_offset`, `funding_category_explanation_offset`, `attachment_offset`, `application_package_offset`, `related_opportunity_offset` | `readOnlyHint: true`, `idempotentHint: true`, `openWorldHint: true` |
+| `grantsgov_get_opportunity` | Accept up to 50 unique identifiers, read the first five, and continue the deferred queue; return deadline, funding, eligibility, narratives, attachments, packages and optional revision history. | `opportunity_ids`, `opportunity_numbers`, `description_offset`, `eligibility_offset`, `funding_category_explanation_offset`, `attachment_offset`, `application_package_offset`, `related_opportunity_offset`, `include_history`, `history_offset` | `readOnlyHint: true`, `idempotentHint: true`, `openWorldHint: true` |
 | `grantsgov_list_reference` | Decode the codes the search filters take (agencies, applicant eligibility, funding categories and instruments), plus statuses, sort options, and keyword syntax. | `topic`, `name_contains`, `parent_code` | `readOnlyHint: true`, `idempotentHint: true`, `openWorldHint: true` |
 
 ### Resources
@@ -140,6 +140,8 @@ The upstream parses `agencies` as a query too. A code containing a space must be
 
 The encoded, pipe-joined string is echoed as `applied_filters.agencies_sent`.
 
+For a selected top-level agency, search and `grantsgov_list_reference` with `parent_code` check the all-status snapshot for another top-level label starting with the selected label, ` - ` and a nonempty suffix. Only explicit labels qualify. Each unselected match adds one hint to `notice`, even with facets off or an empty page. For example, Office of Science listings under `PAMS-SC` require `PAMS` in addition to `DOE` for a department-wide search. The snapshot supplies the hint without another request. Filters, reference entries, counts and facets retain their original scope.
+
 #### Keyword compilation
 
 The upstream keyword grammar was probed and has these traps. Each one returns HTTP 200, `errorcode: 0`, and a plausible count:
@@ -218,7 +220,7 @@ enrichment: {
   next_offset: z.number().optional().describe('Next reachable page within scanned matches; absent when none remain.'),
   effective_keyword: z.string().optional().describe('The keyword as compiled and sent upstream.'),
   applied_filters: z.object({ statuses, statuses_defaulted, agencies_sent, eligibilities_sent, include_unrestricted, include_narrative_eligibility /* present, as true, only when set */, funding_categories, funding_instruments, assistance_listing, opportunity_number, posted_within_days, closing_within_days, closing_cutoff_date, sort }).describe('Filters as the server applied them, including defaults and expansions.'),
-  notice: z.string().optional().describe('Zero-hit or window guidance naming the next call.'),
+  notice: z.string().optional().describe('Paging, zero-hit or closing-window guidance naming the next call, plus hints about separately listed top-level agency codes.'),
 },
 enrichmentTrailer: { applied_filters: { render: renderAppliedFilters } },
 ```
@@ -289,7 +291,7 @@ Dynamic hints (`ctx.fail(reason, msg, { recovery: { hint } })`) interpolate the 
 
 ### `grantsgov_get_opportunity`
 
-**Description:** Read the Grants.gov record by id or opportunity number, with independent bounded pages for attachments, packages, related opportunities and narratives, and concise latest-revision metadata. Misses and ambiguous numbers are unresolved results with guidance.
+**Description:** Read a Grants.gov record by id or opportunity number. Attachments, packages, related opportunities and narratives have independent pages. Each record includes the latest revision metadata when available. Request history to compare past revisions. Misses and ambiguous numbers are unresolved results with guidance.
 
 #### Params
 
@@ -297,9 +299,11 @@ Dynamic hints (`ctx.fail(reason, msg, { recovery: { hint } })`) interpolate the 
 |:------|:-----|:--------|:------|
 | `opportunity_ids` | `optionalList(integer ≥ 1 \| digit string → number, 50)` | `fetchOpportunity` body `{ opportunityId }` | One digit string or an array of numeric ids/digit strings; blank members are discarded before the 50-entry bound. |
 | `opportunity_numbers` | `optionalList(OPPORTUNITY_NUMBER_INPUT, 50)` | `search2` `oppNum` (double-quoted, all four statuses, `rows: 10`) → id → `fetchOpportunity` | One whole string or an array, at most 50 nonblank entries. Trimmed, with one pair of surrounding double quotes removed; internal spaces kept. Resolved as given; on no exact match with lowercase present, retried uppercased. Exact equality post-filter (case-insensitive). |
-| Six `*_offset` page inputs | nonnegative safe integer, optional | local normalized-section slice | Default zero; see Independent detail pages below. Applies independently to every returned record. |
+| Six default `*_offset` page inputs | nonnegative safe integer, optional | local normalized-section slice | Default zero; see Independent detail pages below. Applies independently to every returned record. |
+| `include_history` | boolean, optional | `fetchOpportunity` response | Retain past revisions for local paging only when true. |
+| `history_offset` | nonnegative safe integer, optional | descending revision list | Requires `include_history: true`. Start at row 0 by default, 10 rows per page. |
 
-At least one list must be non-empty; at most 50 normalized unique ids and numbers combined are accepted (`no_identifiers`, `too_many_identifiers`). Validate every member first, deduplicate ids numerically and numbers case-insensitively, then select the first five identifiers, ids before numbers, before any resolution or fetch. Selected aliases merge and fetch once. Remaining identifiers are returned as `deferred_ids` and `deferred_numbers` with `continuation: {tool: 'grantsgov_get_opportunity', arguments: {...originalOffsets, opportunity_ids: deferredIds, opportunity_numbers: deferredNumbers}}`; those fields are omitted when none remain. Deferred values are never misses. Continuation preserves all six section offsets and consumes the normalized queue, rather than promising globally unique records across calls: a deferred number may alias an id from an earlier call.
+Validate the lists before resolving any identifier. At least one list must be nonempty (`no_identifiers`). Deduplicate ids numerically and numbers case-insensitively. Reject more than 50 unique identifiers combined (`too_many_identifiers`). Select the first five, ids before numbers. Merge selected aliases and fetch once per record. When inputs remain, return `deferred_ids`, `deferred_numbers` and an executable `continuation` for that queue. Preserve supplied section offsets and the history selection. Deferred identifiers are still pending, and a deferred number may resolve to an id from an earlier call.
 
 The two lists are separate because digit-only opportunity numbers exist (`"1"` is a real, archived number). One mixed list would make such a value ambiguous between an id and a number.
 
@@ -357,10 +361,11 @@ Source paths are relative to `fetchOpportunity`'s `data`. **`{block}` is `synops
 | `posted_date` | string? | `{block}.postingDateStr` | |
 | `archive_date` | string? | `{block}.archiveDateStr` | Absent on NSF rolling records and on posted records with no close date. |
 | `last_updated` | string? | `{block}.lastUpdatedDate` | Parsed from `"Sep 18, 2026 02:07:27 PM EDT"` to `YYYY-MM-DD`. |
-| `past_revision_count` | int | `synopsisHistCount + forecastHistCount` (root) | History itself is dropped (NSF 21-595: 713 KB of 733 KB is `opportunityHistoryDetails`, 43 revisions). |
+| `past_revision_count` | int | `synopsisHistCount + forecastHistCount` (root) | The reported count can differ from the available history. Use `pages.history_offset.total` to page through the returned list. |
+| `revision_history` | array? | `opportunityHistoryDetails` (root) | With `include_history: true`, up to 10 prior revisions per page. The current record stays separate. |
 | `last_revision_note` | string? | `{block}.modComments` | Agency text normalized with the narrative converter; blank and `.` omitted. Only the active block is read. |
 | `last_revision_changed` | string[]? | `synopsisModifiedFields` / `forecastModifiedFields` | Active block's root list only. Explicit source-to-public mapping (e.g. `responseDate` → `close_date`, `applicantTypes` → `applicant_types`, `agencyContactEmail` → `agency_contact.email`); unknown names retain `upstream:<original>`. Drop exactly `revision`, `version`, `createTimeStamp`, deduplicate in upstream order, omit an empty list. Not a computed historical diff; missing metadata says nothing about whether changes occurred. |
-| `pages` | object | normalized sections | Six independent offset entries, each with `offset`, full `total` when known, and optional `next_offset` and executable `{tool, arguments}` continuation. |
+| `pages` | object | normalized sections | One entry per section, with `offset`, full `total` when known, and optional `next_offset` and executable `{tool, arguments}` continuation. |
 | `money_source` | enum | derived | `synopsis` \| `forecast`, naming `{block}`. A posted record can carry a stale `forecast` block with different numbers (HRSA-27-005: synopsis ceiling 10,116,100 vs forecast 19,182,000). |
 | `award_ceiling_usd` / `award_floor_usd` | number? | `{block}.awardCeiling` / `{block}.awardFloor` | Strings upstream. `"none"`, `""`, `null`, missing → absent (PAR-25-144, NSF 26-523). `"0"` is kept as `0` and rendered `$0 (as listed)`: DOD records list 0 alongside a real funding total. The `…Formatted` twins are ignored. |
 | `estimated_total_funding_usd` | number? | `{block}.estimatedFunding` | Same parsing. |
@@ -387,7 +392,15 @@ Source paths are relative to `fetchOpportunity`'s `data`. **`{block}` is `synops
 
 The zero-based safe-integer inputs `attachment_offset`, `application_package_offset`, `description_offset`, `eligibility_offset`, `funding_category_explanation_offset`, and `related_opportunity_offset` default to zero. Their page sizes stay 30, 10, 12,000, 6,000, 2,000, and 10 respectively. Normalize text once before slicing, without trimming slice boundaries, so joining consecutive pages reconstructs the entire normalized narrative. `*_truncated` remains true whenever a prefix or suffix is omitted, including a final noninitial page. An absent narrative remains absent with no `total`; a past-end listed narrative is `""`, and a past-end list is `[]`, with no next offset. Existing list counts remain whole-record totals. Attachment `created_date` copies `createdDate` unchanged, including its timezone text.
 
-Every record's `pages` is keyed by those six offset input names. Each entry reports `offset`, optional full `total`, and, if more remains, `next_offset` plus `continuation`. A continuation advances only its own section and identifies one numeric opportunity, for example `{"tool":"grantsgov_get_opportunity","arguments":{"opportunity_ids":[347858],"attachment_offset":30}}`. Other offsets return to their defaults; they are independent walks, not a combined cursor. Both response surfaces carry the same page metadata and literal executable continuations. Bounded pages preserve retrieval without making response size depend on the total number of attachments or length of a narrative.
+Every record's `pages` is keyed by those six offset input names, plus `history_offset` when history is requested. Each entry reports `offset`, optional full `total`, and, if more remains, `next_offset` plus `continuation`. A continuation advances only its own section and identifies one numeric opportunity, for example `{"tool":"grantsgov_get_opportunity","arguments":{"opportunity_ids":[347858],"attachment_offset":30}}`. Other offsets return to their defaults. Both response surfaces carry the same page metadata and literal executable continuations. Bounded pages preserve retrieval without making response size depend on the total number of attachments or length of a narrative.
+
+#### Revision history
+
+Use the entry’s `revision` in descending order, retaining gaps and tied dates. In 337086 the forecast at revision 1 and the synopsis at revision 2 both have version 1. Revision numbers survive that transition. The offset counts available rows, so a missing revision number does not skip a row. The next call for history carries one numeric id, `include_history: true` and the next `history_offset`.
+
+Read each entry’s own `synopsis` or `forecast` for `doc_type`, the calendar date of `createTimeStamp` (`updated`), `modComments` (`note`), the close date, total funding, award limits and applicant-type codes. Flag forecast close dates as estimates. Map the corresponding `synopsisModifiedFields` or `forecastModifiedFields` into `changed` using the latest-revision mapping. Keep zeroes and omit missing fields. Exclude historical narrative bodies.
+
+`pages.history_offset.total` counts usable rows. When the reported count exceeds that total or an entry is unusable, `incomplete: true` flags the gap. An explicit empty list or past-end offset yields `[]` with no continuation. An unavailable or wholly unusable list leaves both `revision_history` and the page total absent.
 
 #### Enrichment
 
@@ -417,6 +430,7 @@ This block has no required field. `notice` composes unresolved-input guidance an
 |:-------|:-----|:-----|:---------|
 | `no_identifiers` | `ValidationError` | Both lists empty or unset. | `Pass opportunity_ids from grantsgov_search_opportunities rows, or opportunity_numbers such as HRSA-27-005.` |
 | `too_many_identifiers` | `ValidationError` | More than 50 unique identifiers combined after de-duplication. | `Pass at most 50 unique identifiers per call; split longer lists across several grantsgov_get_opportunity calls.` |
+| `history_requires_opt_in` | `ValidationError` | `history_offset` supplied without `include_history: true`. | `Set include_history to true or omit history_offset.` |
 | `upstream_unavailable` | `ServiceUnavailable`, `retryable: true`, `thrownBy: 'service'` | As in search. | `Grants.gov is not responding; wait a minute and call grantsgov_get_opportunity again.` |
 | `rate_limited` | `RateLimited`, `retryable: true`, `thrownBy: 'service'` | As in search. | `Grants.gov is rate limiting requests; wait the retryAfter interval (or a minute) and call grantsgov_get_opportunity again.` |
 | `upstream_route_unavailable` | `ServiceUnavailable`, `retryable: false`, `thrownBy: 'service'` | HTTP 403 on `fetchOpportunity`, or on the `search2` route that resolves opportunity numbers. | `A Grants.gov API route is not answering; the legacy API may have been retired, so report this to the server maintainer.` |
@@ -476,7 +490,7 @@ enrichment: {
   shown: z.number().describe('Entries returned on this page.'),
   cap: z.number().describe('Effective page size, at most 100.'),
   truncated: z.boolean().describe('Matching entries remain after this page.'),
-  notice: z.string().optional().describe('Guidance when name_contains matched nothing, or when parent_code has no sub-agencies.'),
+  notice: z.string().optional().describe('Paging guidance, advice when name_contains matched nothing or parent_code has no sub-agencies, and hints about separately listed top-level agency codes for parent_code.'),
 },
 ```
 
@@ -530,7 +544,7 @@ Methods:
 | `search(body: Search2Body, ctx)` | 1× `search2` | `{ hitCount, hits: RawHit[], facets: RawFacets }` |
 | `scanClosingWindow(body, cutoffDate, ctx)` | 1–4× `search2` (sequential pages of 500) | `{ windowHits, postedTotal, nextCloseAfterWindow?, facets, ceilingHit }`. Each page is cut by the pure `cutClosingWindow(hits, today, cutoffDate)`, which the search tool also applies to the exact matches of an opportunity-number closing search. |
 | `resolveNumber(number, ctx)` | 1–2× `search2` (`oppNum` double-quoted, all statuses; uppercase retry) | `{ kind: 'unique', id } \| { kind: 'ambiguous', candidates } \| { kind: 'not_found' }` |
-| `fetchOpportunity(id, ctx)` | 1× `fetchOpportunity` | `{ kind: 'found', record: RawDetail } \| { kind: 'not_found' }` (history stripped before return) |
+| `fetchOpportunity(id, ctx, includeHistory)` | 1× `fetchOpportunity` | `{ kind: 'found', record: RawDetail } \| { kind: 'not_found' }` (history stripped by default) |
 | `getReference(ctx)` | 2× `search2` (`rows: 0`), cached 24 h | `ReferenceSnapshot` |
 
 `Search2Body` is a closed interface with exactly `keyword`, `oppNum`, `cfda`, `agencies`, `eligibilities`, `fundingCategories`, `fundingInstruments`, `oppStatuses`, `dateRange`, `sortBy`, `rows`, `startRecordNum`, all multi-values pre-joined with `|`. `oppNum` arrives already double-quoted and `agencies` already encoded (quoting and subtree expansion), both built by one function each in the service so no caller path can send the raw form. No index signature, no spread of caller input.
@@ -559,7 +573,7 @@ Historical raw upstream sizes and output estimates (not corpus maxima or byte ce
 | Search, 100 rows + facets | ~60 KB | ~30 KB | cap 100 |
 | Closing scan (internal) | up to 4 × ~165 KB (500 rows) | same as a search page | server-side only; not returned |
 | Get, 1 typical record | 5–54 KB (history stripped) | 3–15 KB | description ≤ 12,000 chars; narrative ≤ 6,000 |
-| Get, NSF 21-595 sample | 733 KB → ~19.5 KB after history strip | ~18 KB | history dropped, count kept |
+| Get, NSF 21-595 sample, default call | 733 KB → ~19.5 KB after history strip | ~18 KB | history dropped, count kept |
 | Get, 5 records | — | typical 15–60 KB (estimate) | batch ≤ 5; per-record pages; attachments ≤ 30, packages ≤ 10, related ≤ 10 |
 | Reference, agencies top level | 58 KB (full facets) | ~4 KB (46 entries) | top level by default; 50 entries per page, cap 100 |
 | Reference, `parent_code: DOS` | — | ~18 KB (218 entries, historical unpaged estimate) | 50 entries per page, cap 100; complete continuation |
@@ -693,8 +707,8 @@ Each step is independently testable.
 | Layer | What is tested | How |
 |:------|:---------------|:--------|
 | Pure functions | `compileKeyword` (every row of the keyword trap table, plus valid composites), date/money/close-kind parsing (blank, `none`, `null`, `"0"`, `"undefined"`, 2099, 2076, DOD 2044), text normalization (HTML lists, links, entities, `&nbsp;` runs; plain text with literal newlines and bare entities kept line-for-line), agency code encoding (space-free subtree `CODE\|CODE-*`, quoted space code with explicit quoted descendants, `DOT-FTA - TPM` appended under `DOT-FTA`, no `CODE*`), agency parent derivation, `oppNum` quoting, ALN/eligibility normalizers | Plain Vitest unit tests; no I/O. |
-| Service at the HTTP boundary | Body allowlist (the exact JSON sent per input), accept-list and classification (200 found / 200 not-found skeleton / 404 on `fetchOpportunity` / 200 backend-unavailable message / 403 / 502 / HTML body / 429 with `Retry-After`), history stripping, snapshot caching + stale-on-failure, closing-window paging and stop conditions, number resolution (unique / ambiguous / not found / uppercase retry / non-equal upstream hit filtered out / number containing a space), opportunity-number search paging (local slice, filtered `totalCount`), block-scoped field reads (posted record with a stale `forecast` block) | `createFetchMock` with trimmed fixtures recorded from the probes above: sparse cases included (forecast-only record, NSF `"none"` ceilings, DOS `"undefined"` explanation, empty `closeDate`). Contact fields in fixtures are replaced with synthetic values (`Grants Contact`, `grants-contact@agency.example`, `555-0100`). |
-| Tool handlers | Input normalization in the schemas (blank → unset, case, padding, digit-string ids, surrounding quotes), the advertised input-side JSON Schema admitting every raw form a description promises, `filter_conflict`/`unknown_*`/`invalid_keyword`/`no_identifiers` contracts, unconditional enrichment on every path (page, last page, zero hits, offset past end, closing-window empty), zero-hit notice composition, partial-success shape | Handler tests with `createMockContext({ errors: tool.errors })` over the fetch-mocked service; `getEnrichment(ctx)` for enrichment assertions; `expect.schemaMatching(tool.output)`. |
+| Service at the HTTP boundary | Body allowlist (the exact JSON sent per input), accept-list and classification (200 found / 200 not-found skeleton / 404 on `fetchOpportunity` / 200 backend-unavailable message / 403 / 502 / HTML body / 429 with `Retry-After`), default history stripping and opt-in retention, snapshot caching + stale-on-failure, closing-window paging and stop conditions, number resolution (unique / ambiguous / not found / uppercase retry / non-equal upstream hit filtered out / number containing a space), opportunity-number search paging (local slice, filtered `totalCount`), block-scoped field reads (posted record with a stale `forecast` block) | `createFetchMock` with trimmed fixtures recorded from the probes above: sparse cases included (forecast-only record, NSF `"none"` ceilings, DOS `"undefined"` explanation, empty `closeDate`). Contact fields in fixtures are replaced with synthetic values (`Grants Contact`, `grants-contact@agency.example`, `555-0100`). |
+| Tool handlers | Input normalization in the schemas (blank → unset, case, padding, digit-string ids, surrounding quotes), the advertised input-side JSON Schema admitting every raw form a description promises, `filter_conflict`/`unknown_*`/`invalid_keyword`/`no_identifiers` contracts, unconditional enrichment on every path (page, last page, zero hits, offset past end, closing-window empty), agency hints with zero-hit and paging notices, opt-in history and deferred queue continuations, partial-success shape | Handler tests with `createMockContext({ errors: tool.errors })` over the fetch-mocked service; `getEnrichment(ctx)` for enrichment assertions; `expect.schemaMatching(tool.output)`. |
 | `format()` | Parity (lint), line-break flattening in inline slots (CR/LF and the Unicode breaks), table-cell pipe escaping, blockquote rendering of multi-line fields, `Not available` for absent money/eligibility | Snapshot-free assertions on rendered text from sparse and full fixtures. |
 | Robustness | Every advertised input pattern and `htmlToText` finish in linear time on 100 KB adversarial strings; the three tools survive `fuzzTool` valid and adversarial runs with no crash, leak, or prototype pollution | Timed unit tests; `tests/fuzz/tools.fuzz.test.ts` over the fetch-mocked service. |
 | Live API | Real shapes and traps | **Not** in `bun run test`. Covered by the `field-test` skill against a running server, and by re-running this doc's probe table when the upstream changes. |
@@ -715,6 +729,7 @@ Each step is independently testable.
 | Raw patterns are written to fail in linear time, and length caps live in the normalized stage. | Raw validation runs up to the HTTP body limit, so scans must have bounded cost while preserving accepted spellings. Normalized length caps retain the advertised input contract. |
 | Tokens with an internal `-` or `.` are auto-quoted. | Upstream splits and ORs them (`COVID-19` 300 vs quoted 24). The quoted form is exactly what the caller typed. |
 | Agency codes expand to `CODE\|CODE-*` whenever the code has descendants, at any level. | A bare parent code matches only records filed at exactly that code (`HHS` → 0). The `-*` form is an exact subtree; `CODE*` would also catch the 27 codes that extend another code without a hyphen (`USDA-FS*` 190 vs subtree 145). |
+| Treat a matching top-level label as a hint only. | A name can suggest another search, but only the agency code determines which records belong in a filtered count. |
 | Agency codes with a space are sent quoted, with their descendants listed explicitly; `oppNum` is always sent quoted. | Both upstream fields are query-parsed: an unquoted space splits the value into terms and silently returns 0 or another code's rows (`DOT-FTA - TPM` → `DOT-FTA`'s 197), and `*`/`?` in a number act as wildcards. A wildcard cannot sit inside quotes, so a quoted code's subtree is enumerated from the snapshot. |
 | Unknown agency, eligibility, and category codes are rejected against a live snapshot, not passed through. | Every unknown value returns 0 upstream. A typed error routed to the reference tool beats a silent empty result. |
 | `include_unrestricted` defaults true. | Code `99` (open to any applicant type) overlaps the specific codes only partly: 74 of 159 open `99` records also list `12`, so filtering on `12` alone hides the other 85 that a nonprofit can apply to. The toggle exists for "targeted at tribes specifically" searches. |
@@ -729,7 +744,7 @@ Each step is independently testable.
 | Number resolution searches all four statuses and has an `ambiguous` outcome. | Numbers are agency-assigned and not unique (`"1"` → 5 records). The default status scope would hide closed/archived matches. |
 | Misses are results (`unresolved[]`), and upstream failures throw the whole get call. | A miss is an expected fact about the input. A transient outage is not a fact about any record. |
 | Money comes from the block matching `docType`, labeled `money_source`. | Posted records keep a stale forecast block with different figures (HRSA-27-005: $10.1M vs $19.2M ceiling). |
-| Revision history is dropped and reported as `past_revision_count`. | `fetchOpportunity` has no field selection, and history is up to 97% of the payload (NSF 21-595: 713 of 733 KB). |
+| Strip history by default. Page past revisions on request using the existing detail response. | `fetchOpportunity` has no field selection. In one NSF 21-595 response the history accounted for 713 of 733 KB. Comparing funding and deadlines needs only the values, dates and change metadata. |
 | A plain `fetch` with a per-method accept-list (`search2` {200}; `fetchOpportunity` {200, 404}), with 403 classified as `upstream_route_unavailable`. | A miss is a result, so it must never pass through a helper that throws on non-2xx. Today it arrives in-band on a 200, and a 404 is accepted in case that changes. A 403 "Missing Authentication Token" is what a retired or moved gateway route returns, and it should read as that, not as a generic outage. |
 | One process-wide pacer (`maxConcurrent: 4`) and no env config. | There is no published limit, so the server stays polite for a hosted deployment without inventing a rate. Keyless with fixed URLs leaves nothing to configure. |
 | Every 5xx surfaces as `ServiceUnavailable` / `upstream_unavailable`, 504 included, and 429 is its own `rate_limited` contract reason. | The contract promises one code per reason; the framework helper's default maps 504 to `Timeout`, which would split one upstream outage across two codes. A 429 is a predictable failure the agent should wait out, not an untyped error. |

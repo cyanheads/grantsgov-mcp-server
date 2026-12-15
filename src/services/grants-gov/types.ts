@@ -133,7 +133,7 @@ export interface RawRelatedOpportunity {
 }
 
 /**
- * A `fetchOpportunity` record with its revision history removed. Money,
+ * A `fetchOpportunity` record with revision history stripped by default. Money,
  * eligibility, codes, contact, description, and links live only inside the block
  * named by `docType`; a posted record also carries a stale `forecast` block.
  */
@@ -147,6 +147,8 @@ export interface RawDetail {
   forecastModifiedFields?: string[] | null;
   id?: number | null;
   opportunityCategory?: { category?: string | null; description?: string | null } | null;
+  /** Parsed by the revision mapper only on opt-in. */
+  opportunityHistoryDetails?: unknown[];
   opportunityNumber?: string | null;
   opportunityPkgs?: RawPackage[] | null;
   opportunityTitle?: string | null;
@@ -192,8 +194,7 @@ export type NumberResolution =
 
 /** `fetchOpportunity()` result. A miss is a result, never thrown; a found record always has its numeric id. */
 export type FetchResult =
-  | { kind: 'found'; record: RawDetail & { id: number } }
-  | { kind: 'not_found' };
+  { kind: 'found'; record: RawDetail & { id: number } } | { kind: 'not_found' };
 
 /** A reference vocabulary entry with its opportunity counts. */
 export interface ReferenceCode {
@@ -237,4 +238,6 @@ export interface ReferenceSnapshot {
   statusCounts: Readonly<Record<string, number>>;
   /** Top-level agency codes. */
   topLevelAgencies: string[];
+  /** All-status top-level labels by code, excluding missing or blank labels. */
+  topLevelLabels: ReadonlyMap<string, string>;
 }

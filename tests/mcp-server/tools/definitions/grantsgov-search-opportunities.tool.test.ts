@@ -471,6 +471,99 @@ describe('agency subtree encoding', () => {
   });
 });
 
+describe('separate top-level agencies', () => {
+  const hint =
+    'Grants.gov lists Department of Energy - Office of Science under a separate top-level code, PAMS. Search PAMS separately or include it in agencies to search that subtree too.';
+  const otherCodes = ['AA', 'BB', 'CC', 'DD', 'EE', 'FF', 'GG', 'HH', 'II'];
+  beforeEach(() => {
+    http.route({
+      method: 'POST',
+      match: SEARCH2_URL,
+      respond: async (request) => {
+        const body = await bodyOf(request);
+        if (body.rows === 0) {
+          if (!body.oppStatuses) return ok(searchData([], 0));
+          return ok(
+            searchData([], 34, {
+              agencies: [
+                {
+                  value: 'DOE',
+                  label: 'Department of Energy',
+                  count: 20,
+                  subAgencyOptions: [{ value: 'DOE-ID', count: 20 }],
+                },
+                { value: 'PAMS', label: 'Department of Energy - Office of Science', count: 5 },
+                ...otherCodes.map((value) => ({ value, count: 1 })),
+              ],
+            }),
+          );
+        }
+        if (body.keyword) return ok(searchData([], 0));
+        const hits = body.startRecordNum ? [] : [{ ...HRSA_HIT, agencyCode: 'DOE-ID' }];
+        return ok(
+          searchData(hits, body.rows === 1 ? 2 : 1, {
+            agencies: [
+              {
+                value: 'DOE',
+                label: 'Energy',
+                count: 1,
+                subAgencyOptions: [{ value: 'DOE-ID', count: 1 }],
+              },
+            ],
+          }),
+        );
+      },
+    });
+  });
+
+  it('keeps a separately listed office out of the encoded query and current facets', async () => {
+    const result = await runToolContract(tool, { agencies: [' doe ', 'DOE'] });
+    expect(await snapshotCalls()).toBe(2);
+    expect(await pageBodies()).toEqual([{ ...DEFAULT_BODY, agencies: 'DOE|DOE-*' }]);
+    expect(result.structuredContent).toMatchObject({
+      applied_filters: { agencies_sent: 'DOE|DOE-*' },
+      notice: hint,
+      totalCount: 1,
+      facets: {
+        agencies: [{ code: 'DOE', label: 'Energy', count: 1 }],
+        sub_agencies: [{ code: 'DOE-ID', count: 1 }],
+      },
+    });
+  });
+
+  it.each([
+    [{ agencies: [' doe ', 'DOE'] }, hint],
+    [{ agencies: 'DOE', limit: 1 }, 'More results: call again with offset 1.'],
+    [{ agencies: 'DOE', keyword: 'absent' }, NO_MATCH],
+    [{ agencies: 'DOE', keyword: 'wind* solar' }, 'wind* AND solar'],
+    [{ agencies: 'DOE', offset: 3 }, 'Offset 3 is past the end'],
+    [{ agencies: ['DOE', ...otherCodes] }, hint],
+  ])('adds one hint alongside existing guidance for %j without facets', async (args, guidance) => {
+    const result = await runToolContract(tool, { ...args, include_facets: false });
+    expect(result.structuredContent).not.toHaveProperty('facets');
+    const notice = Effective.parse(result.structuredContent).notice;
+    expect(notice).toContain(guidance);
+    expect(notice?.split(hint)).toHaveLength(2);
+    const text = result.content
+      .filter((b) => b.type === 'text')
+      .map((b) => b.text)
+      .join('\n');
+    expect(renderedTexts(text).join('\n')).toContain(guidance);
+    expect(text.split(hint)).toHaveLength(2);
+    expect(http.calls).toHaveLength(3);
+  });
+
+  it.each([{ agencies: 'PAMS' }, { agencies: 'DOE-ID' }, { agencies: ['DOE', ' pams '] }, {}])(
+    'omits the hint for %j',
+    async (input) => {
+      const result = await runToolContract(tool, input);
+      expect(result.isError).not.toBe(true);
+      expect(result.structuredContent).not.toHaveProperty('notice');
+      expect(JSON.stringify(result.content)).not.toContain('separate top-level code');
+    },
+  );
+});
+
 describe('include_unrestricted', () => {
   it('adds 99 to the eligibilities sent by default', async () => {
     page([]);

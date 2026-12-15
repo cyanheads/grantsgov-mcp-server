@@ -136,6 +136,7 @@ describe('parseMoney', () => {
     [-5],
     [Number.NaN],
     ['1e6'],
+    ['9'.repeat(400)],
   ])('returns undefined for %j', (raw) => {
     expect(parseMoney(raw)).toBeUndefined();
   });
@@ -145,12 +146,20 @@ describe('parseCount', () => {
   it.each([
     ['63', 63],
     ['1,200', 1200],
+    ['9007199254740991', Number.MAX_SAFE_INTEGER],
     [' 7 ', 7],
     [5, 5],
     ['0', 0],
   ])('parses %j', (raw, expected) => {
     expect(parseCount(raw)).toBe(expected);
   });
+
+  it.each([['9'.repeat(400)], ['9007199254740993'], [Number.MAX_SAFE_INTEGER + 1]])(
+    'omits a count outside the safe integer range %#',
+    (raw) => {
+      expect(parseCount(raw)).toBeUndefined();
+    },
+  );
 
   it.each([['6.5'], [5.5], [-1], [null], [undefined], ['none'], ['']])(
     'returns undefined for %j',

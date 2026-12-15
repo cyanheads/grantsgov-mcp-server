@@ -7,6 +7,7 @@
 
 import { describe, expect, it } from 'vitest';
 import {
+  agencyDiscoveryHints,
   buildReferenceSnapshot,
   encodeAgencyFilter,
   querySubAgencyFacets,
@@ -256,6 +257,57 @@ describe('buildReferenceSnapshot — flat vocabularies', () => {
     expect(built.agencies.size).toBe(0);
     expect(built.eligibilities).toEqual([]);
     expect(built.statusCounts).toEqual({});
+  });
+});
+
+describe('agencyDiscoveryHints', () => {
+  const built = buildReferenceSnapshot(
+    {
+      agencies: [
+        {
+          value: 'A',
+          label: ' R&amp;D ',
+          subAgencyOptions: [
+            { value: 'A-SUB', label: 'R&D - Child' },
+            { value: 'A-SUB-X-Y', label: 'R&D - Remote' },
+          ],
+        },
+        { value: 'B', label: 'R&D - East' },
+        { value: 'C', label: 'R&D - East - Labs' },
+        { value: 'D', label: 'R&D Center - West' },
+        { value: 'E', label: 'R&D- West' },
+        { value: 'F', label: 'R&D - &nbsp;' },
+        { value: 'G', label: 'r&d - West' },
+        { value: 'H', label: 'R&D – West' },
+        { value: 'I', label: 'R&D' },
+        { value: 'J', label: null },
+        { value: 'K', label: 'J - West' },
+        { value: 'L', label: 'L' },
+        { value: 'L - West', label: ' ' },
+        { value: 'M', label: 'L - East' },
+        { value: 'N', label: 'R&D - Child - Office' },
+      ],
+    },
+    { agencies: [{ value: 'OTHER', label: 'R&D - Open only' }] },
+    FETCHED_AT,
+  );
+
+  it('matches only exact top-level label prefixes with a suffix, once per unselected code', () => {
+    expect(agencyDiscoveryHints(built, ['A', 'I', 'A'])).toEqual([
+      'Grants.gov lists R&D - East under a separate top-level code, B. Search B separately or include it in agencies to search that subtree too.',
+      'Grants.gov lists R&D - East - Labs under a separate top-level code, C. Search C separately or include it in agencies to search that subtree too.',
+      'Grants.gov lists R&D - Child - Office under a separate top-level code, N. Search N separately or include it in agencies to search that subtree too.',
+    ]);
+    expect(agencyDiscoveryHints(built, ['A', 'B', 'N'])).toEqual([
+      expect.stringContaining('top-level code, C.'),
+    ]);
+    expect(agencyDiscoveryHints(built, ['L'])).toEqual([
+      expect.stringContaining('top-level code, M.'),
+    ]);
+  });
+
+  it.each(['J', 'A-SUB', 'A-SUB-X', 'C'])('never infers a relationship from %s', (code) => {
+    expect(agencyDiscoveryHints(built, [code])).toEqual([]);
   });
 });
 

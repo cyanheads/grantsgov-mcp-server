@@ -824,6 +824,21 @@ describe('sparse and block-scoped records', () => {
     expect(record.original_close_date).toBe('2021-10-15');
   });
 
+  it.each(['9'.repeat(400), Number.MAX_SAFE_INTEGER + 1, '9007199254740993'])(
+    'omits an unrepresentable award count without losing the record %#',
+    async (numberOfAwards) => {
+      serveDetails({
+        363423: { ...DETAIL_HRSA, synopsis: { numberOfAwards, awardFloor: '0' } },
+      });
+      const envelope = await runToolContract(tool, { opportunity_ids: [363423] });
+      expect(envelope.isError).not.toBe(true);
+      const record = tool.output.parse(envelope.structuredContent).opportunities[0];
+      expect(record?.award_floor_usd).toBe(0);
+      expect(record).not.toHaveProperty('expected_awards');
+      expect(JSON.stringify(envelope.content)).toContain('**Expected awards:** Not available');
+    },
+  );
+
   it('reads a blank close date as none_listed', async () => {
     const record = await recordOf({
       ...DETAIL_HRSA,
@@ -832,6 +847,348 @@ describe('sparse and block-scoped records', () => {
     expect(record.close_date_kind).toBe('none_listed');
     expect(record).not.toHaveProperty('close_date');
     expect(record).not.toHaveProperty('days_until_close');
+  });
+});
+
+describe('revision history', () => {
+  async function read(args: Record<string, unknown>) {
+    const envelope = await runToolContract(tool, {
+      opportunity_ids: [363423],
+      include_history: true,
+      ...args,
+    });
+    expect(envelope.isError).not.toBe(true);
+    const result = tool.output.parse(envelope.structuredContent);
+    const [record] = result.opportunities;
+    if (!record) throw new Error('Missing detail');
+    const markdown = envelope.content
+      .filter((part) => part.type === 'text')
+      .map((part) => part.text)
+      .join('\n');
+    const fences = markdownParser
+      .parse(markdown, {})
+      .filter((token) => token.type === 'fence')
+      .map((token) => JSON.parse(token.content));
+    if (record.revision_history) expect(fences).toContainEqual(record.revision_history);
+    return { record, result, markdown, fences };
+  }
+
+  it('uses each entry’s own revision, block and change list, preserving ties, gaps and literal text', async () => {
+    const stamp = 'Nov 10, 2026 11:21:31 PM EST';
+    serveDetails({
+      363423: {
+        ...DETAIL_HRSA,
+        synopsisHistCount: 2,
+        forecastHistCount: 1,
+        synopsisModifiedFields: ['agencyContactPhone'],
+        opportunityHistoryDetails: [
+          {
+            revision: 1,
+            forecast: {
+              version: 1,
+              createTimeStamp: stamp,
+              estApplicationResponseDateStr: '2026-01-15-00-00-00',
+              estimatedFunding: '300000000',
+              awardFloor: 0,
+              awardCeiling: 'none',
+              modComments: '.',
+              applicantTypes: [{ id: '00' }, { id: '07' }],
+              forecastDesc: 'Excluded body',
+            },
+            forecastModifiedFields: [
+              'version',
+              'estApplicationResponseDate',
+              'futureField',
+              'futureField',
+              'constructor',
+            ],
+            synopsisModifiedFields: ['agencyContactEmail'],
+          },
+          {
+            revision: 4,
+            synopsis: { modComments: '   ', applicantTypes: [] },
+            synopsisModifiedFields: ['revision', 'createTimeStamp'],
+          },
+          {
+            revision: 2,
+            synopsis: {
+              version: 1,
+              createTimeStamp: stamp,
+              responseDateStr: '2026-12-30-00-00-00',
+              estimatedFunding: '500,000,000',
+              awardCeiling: '0',
+              modComments: '<b>Amended</b> &amp; updated\n```\n# Heading',
+              synopsisDesc: 'Excluded body',
+            },
+            synopsisModifiedFields: ['responseDate', 'estimatedFunding'],
+            forecastModifiedFields: ['agencyContactEmail'],
+          },
+        ],
+      },
+    });
+    const { record, markdown } = await read({});
+    expect(record.last_revision_changed).toEqual(['agency_contact.phone']);
+    expect(record.pages.history_offset).toEqual({ offset: 0, total: 3 });
+    expect(record.revision_history).toEqual([
+      { revision: 4, doc_type: 'synopsis', applicant_types: [] },
+      {
+        revision: 2,
+        doc_type: 'synopsis',
+        updated: '2026-11-10',
+        close_date: '2026-12-30',
+        close_date_is_estimate: false,
+        estimated_total_funding_usd: 500000000,
+        award_ceiling_usd: 0,
+        note: 'Amended & updated\n```\n# Heading',
+        changed: ['close_date', 'estimated_total_funding_usd'],
+      },
+      {
+        revision: 1,
+        doc_type: 'forecast',
+        updated: '2026-11-10',
+        close_date: '2026-01-15',
+        close_date_is_estimate: true,
+        estimated_total_funding_usd: 300000000,
+        award_floor_usd: 0,
+        applicant_types: ['00', '07'],
+        changed: ['close_date', 'upstream:futureField', 'upstream:constructor'],
+      },
+    ]);
+    expect(markdown).not.toContain('Excluded body');
+    expect(markdownParser.render(markdown)).not.toContain('<h1>Heading');
+    expect(http.calls).toHaveLength(1);
+  });
+
+  it('walks available revisions by position and keeps other continuations independent', async () => {
+    const entries = Array.from({ length: 23 }, (_, i) => ({ revision: 2 * i, synopsis: {} }));
+    serveDetails({
+      363423: {
+        ...DETAIL_HRSA,
+        forecastHistCount: 0,
+        synopsisHistCount: 24,
+        opportunityHistoryDetails: entries,
+        synopsis: { synopsisDesc: 'x'.repeat(12010) },
+      },
+    });
+    const first = await read({
+      opportunity_ids: [363423, 2, 3, 4, 5, 6],
+      opportunity_numbers: ['LATER'],
+      history_offset: 0,
+      description_offset: 1,
+    });
+    expect(first.result.continuation?.arguments).toEqual({
+      opportunity_ids: [6],
+      opportunity_numbers: ['LATER'],
+      history_offset: 0,
+      include_history: true,
+      description_offset: 1,
+    });
+    expect(first.fences).toContainEqual(first.result.continuation);
+    expect(first.record.pages.description_offset.continuation?.arguments).toEqual({
+      opportunity_ids: [363423],
+      description_offset: 12001,
+    });
+    const revisions: number[] = [];
+    let current = first;
+    for (const offset of [0, 10, 20]) {
+      const { record, markdown, fences } = current;
+      const page = record.pages.history_offset;
+      expect(page).toMatchObject({ offset, total: 23, incomplete: true });
+      expect(markdown).toContain(`history_offset: offset ${offset}; total 23`);
+      expect(markdown).toContain('Incomplete history');
+      expect(record.past_revision_count).toBe(24);
+      revisions.push(...(record.revision_history ?? []).map((row) => row.revision));
+      if (offset === 20) {
+        expect(page).not.toHaveProperty('next_offset');
+        expect(page).not.toHaveProperty('continuation');
+      } else {
+        const args = {
+          opportunity_ids: [363423],
+          include_history: true,
+          history_offset: offset + 10,
+        };
+        expect(page?.continuation).toEqual({ tool: 'grantsgov_get_opportunity', arguments: args });
+        expect(fences).toContainEqual(page?.continuation);
+        current = await read(args);
+      }
+    }
+    expect(revisions).toEqual(entries.map((row) => row.revision).reverse());
+    const past = await read({ history_offset: Number.MAX_SAFE_INTEGER });
+    expect(past.record.revision_history).toEqual([]);
+    expect(past.record.pages.history_offset).toEqual({
+      offset: Number.MAX_SAFE_INTEGER,
+      total: 23,
+      incomplete: true,
+    });
+  });
+
+  it.each(
+    [null, undefined, [], [null, { synopsis: {} }, { revision: 1, forecast: {} }]].map((rows) => ({
+      rows,
+    })),
+  )('distinguishes unavailable, empty and partial history %j', async ({ rows }) => {
+    const empty = rows?.length === 0;
+    serveDetails({
+      363423: { ...DETAIL_HRSA, forecastHistCount: empty ? 0 : 2, opportunityHistoryDetails: rows },
+    });
+    const { record, markdown } = await read({});
+    if (rows == null) {
+      expect(record).not.toHaveProperty('revision_history');
+      expect(record.pages.history_offset).not.toHaveProperty('total');
+    } else {
+      expect(record.revision_history).toEqual(empty ? [] : [{ revision: 1, doc_type: 'forecast' }]);
+      expect(record.pages.history_offset?.total).toBe(empty ? 0 : 1);
+    }
+    expect(record.pages.history_offset?.incomplete).toBe(empty ? undefined : true);
+    expect(markdown.includes('Incomplete history')).toBe(!empty);
+    expect(record.pages.history_offset).not.toHaveProperty('continuation');
+  });
+
+  it('omits an unusable list and keeps available fields when codes are missing', async () => {
+    serveDetails({
+      363423: {
+        ...DETAIL_HRSA,
+        opportunityHistoryDetails: [
+          null,
+          {},
+          { revision: 0 },
+          { revision: 1, synopsis: {}, forecast: {} },
+        ],
+      },
+      2: {
+        ...DETAIL_HRSA,
+        id: 2,
+        opportunityHistoryDetails: [
+          { revision: 0, synopsis: { applicantTypes: [{}, { id: ' ' }], awardFloor: '0' } },
+          {
+            revision: 1,
+            synopsis: {
+              applicantTypes: [null, { id: '07' }],
+              estimatedFunding: '100',
+              responseDateStr: 42,
+            },
+            synopsisModifiedFields: [null, 'estimatedFunding'],
+          },
+        ],
+      },
+    });
+    const { record } = await read({});
+    expect(record).not.toHaveProperty('revision_history');
+    expect(record.pages.history_offset).toEqual({ offset: 0, incomplete: true });
+    const next = await read({ opportunity_ids: [2] });
+    expect(next.record.revision_history).toEqual([
+      {
+        revision: 1,
+        doc_type: 'synopsis',
+        applicant_types: ['07'],
+        estimated_total_funding_usd: 100,
+        changed: ['estimated_total_funding_usd'],
+      },
+      { revision: 0, doc_type: 'synopsis', award_floor_usd: 0 },
+    ]);
+  });
+
+  it.each([
+    { synopsis: { applicantTypes: [42, { id: '07' }] }, expected: { applicant_types: ['07'] } },
+    { synopsis: { applicantTypes: '07' }, expected: {} },
+    { synopsis: { awardFloor: '9'.repeat(400) }, expected: {} },
+    { synopsis: {}, forecastModifiedFields: {}, expected: {} },
+    { synopsis: {}, synopsisModifiedFields: 'estimatedFunding', expected: {} },
+  ])('keeps valid revision data alongside a malformed optional field %#', async (entry) => {
+    const { expected, synopsis, ...fields } = entry;
+    serveDetails({
+      363423: {
+        ...DETAIL_HRSA,
+        forecastHistCount: 0,
+        synopsisHistCount: 1,
+        opportunityHistoryDetails: [
+          { revision: 0, synopsis: { ...synopsis, estimatedFunding: '50' }, ...fields },
+        ],
+      },
+    });
+    const { record } = await read({});
+    expect(record.revision_history).toEqual([
+      { revision: 0, doc_type: 'synopsis', estimated_total_funding_usd: 50, ...expected },
+    ]);
+    expect(record.pages.history_offset).toEqual({ offset: 0, total: 1 });
+  });
+
+  it('preserves a nonzero history offset for a deferred number and merges selected aliases', async () => {
+    serveNumbers({ '"HRSA-27-005"': [HRSA_HIT], '"OTHER"': [{ ...HRSA_HIT, number: 'OTHER' }] });
+    serveDetails({
+      363423: {
+        ...DETAIL_HRSA,
+        opportunityHistoryDetails: [
+          { revision: 0, forecast: {} },
+          { revision: 1, forecast: {} },
+        ],
+      },
+    });
+    const initial = await read({
+      opportunity_ids: [363423, 2, 3, 4],
+      opportunity_numbers: ['HRSA-27-005', 'OTHER'],
+      history_offset: 1,
+    });
+    expect(initial.result.opportunities).toHaveLength(1);
+    expect(await bodiesTo(FETCH_URL)).toHaveLength(4);
+    const continuation = initial.result.continuation;
+    expect(continuation?.arguments).toEqual({
+      opportunity_ids: [],
+      opportunity_numbers: ['OTHER'],
+      include_history: true,
+      history_offset: 1,
+    });
+    if (!continuation) throw new Error('Missing deferred call');
+    const next = await read(continuation.arguments);
+    expect(next.record.revision_history).toEqual([{ revision: 0, doc_type: 'forecast' }]);
+    expect(next.result.continuation).toBeUndefined();
+    expect(await bodiesTo(FETCH_URL)).toHaveLength(5);
+  });
+
+  it('rejects invalid offsets and requires opt-in even at zero', async () => {
+    for (const history_offset of [-1, 1.5, Number.MAX_SAFE_INTEGER + 1, 'bad']) {
+      const args: Record<string, unknown> = {
+        opportunity_ids: [1],
+        include_history: true,
+        history_offset,
+      };
+      const result = await runToolContract(tool, args);
+      expect(result.isError).toBe(true);
+    }
+    for (const include_history of [false, undefined]) {
+      const result = await runToolContract(tool, {
+        opportunity_ids: [1],
+        include_history,
+        history_offset: 0,
+      });
+      expect(result.structuredContent).toMatchObject({
+        error: {
+          data: {
+            reason: 'history_requires_opt_in',
+            recovery: { hint: expect.stringContaining('include_history') },
+          },
+        },
+      });
+      expect(JSON.stringify(result.content)).toContain('include_history');
+    }
+    expect(http.calls).toHaveLength(0);
+  });
+
+  it('returns only the latest metadata and six section pages by default', async () => {
+    serveDetails({
+      363423: {
+        ...DETAIL_HRSA,
+        opportunityHistoryDetails: [{ revision: 0, forecast: { modComments: 'Old note' } }],
+      },
+    });
+    const envelope = await runToolContract(tool, { opportunity_ids: [363423] });
+    expect(envelope.isError).not.toBe(true);
+    const record = (envelope.structuredContent as Output).opportunities[0];
+    expect(record?.past_revision_count).toBe(11);
+    expect(record).not.toHaveProperty('revision_history');
+    expect(Object.keys(record?.pages ?? {})).toHaveLength(6);
+    expect(JSON.stringify(envelope.content)).not.toContain('Old note');
+    expect(http.calls).toHaveLength(1);
   });
 });
 
@@ -1012,7 +1369,7 @@ describe('caps', () => {
   });
 
   it.each(sections)('rejects invalid %s offsets before fetching', async (key) => {
-    for (const value of [-1, 0.5, Number.MAX_SAFE_INTEGER + 1, Infinity, '1']) {
+    for (const value of [-1, 0.5, Number.MAX_SAFE_INTEGER + 1, Infinity, 'bad']) {
       const envelope = await runToolContract(tool, { opportunity_ids: [1], [key]: value });
       expect(envelope.isError).toBe(true);
       expect(envelope.content.some((block) => block.type === 'text' && block.text.length > 0)).toBe(
@@ -1020,6 +1377,19 @@ describe('caps', () => {
       );
     }
     expect(http.calls).toHaveLength(0);
+  });
+
+  it.each(sections)('repairs a digit string for %s only at the wire boundary', async (key) => {
+    const args = { opportunity_ids: [363423], [key]: '1' };
+    expect(tool.input.safeParse(args).success).toBe(false);
+    serveDetails({ 363423: DETAIL_HRSA });
+    const envelope = await runToolContract(tool, args);
+    expect(envelope.isError).not.toBe(true);
+    expect(envelope.structuredContent).toMatchObject({
+      opportunities: [{ opportunity_id: 363423, pages: { [key]: { offset: 1 } } }],
+    });
+    expect(JSON.stringify(envelope.content)).toContain(`${key}: offset 1;`);
+    expect(await bodiesTo(FETCH_URL)).toEqual([{ opportunityId: 363423 }]);
   });
 
   it('reads captured latest revisions and preserves unknown, sparse, and active forecast metadata', async () => {
@@ -1247,9 +1617,32 @@ describe('error contract', () => {
     }
   });
 
+  it('repairs numeric scalar ids and numbers only at the wire boundary', async () => {
+    const byId = { opportunity_ids: 363423 };
+    const byNumber = { opportunity_numbers: 1 };
+    expect(tool.input.safeParse(byId).success).toBe(false);
+    expect(tool.input.safeParse(byNumber).success).toBe(false);
+    serveDetails({ 363423: DETAIL_HRSA });
+    serveNumbers({ '"1"': OPP_NUM_1_HITS });
+    const found = await runToolContract(tool, byId);
+    expect(found.isError).not.toBe(true);
+    expect(found.structuredContent).toMatchObject({
+      opportunities: [{ opportunity_id: 363423 }],
+      unresolved: [],
+    });
+    const ambiguous = await runToolContract(tool, byNumber);
+    expect(ambiguous.isError).not.toBe(true);
+    expect(ambiguous.structuredContent).toMatchObject({
+      opportunities: [],
+      unresolved: [{ input: '1', outcome: 'ambiguous' }],
+    });
+    expect(await bodiesTo(FETCH_URL)).toEqual([{ opportunityId: 363423 }]);
+    expect(await bodiesTo(SEARCH2_URL)).toEqual([expect.objectContaining({ oppNum: '"1"' })]);
+  });
+
   it.each([
-    { opportunity_ids: 363423 },
-    { opportunity_numbers: 1 },
+    { opportunity_ids: 'bad' },
+    { opportunity_numbers: 'bad"quote' },
     { opportunity_ids: [1, 2, 3, 4, 5, 'bad'] },
     { opportunity_numbers: ['A', 'B', 'C', 'D', 'E', 'bad"quote'] },
     { opportunity_ids: Array(51).fill(1) },
@@ -1401,6 +1794,7 @@ describe('error contract', () => {
 
   it('declares exactly the reasons exercised above', () => {
     expect(tool.errors?.map((entry) => entry.reason)).toEqual([
+      'history_requires_opt_in',
       'no_identifiers',
       'too_many_identifiers',
       'upstream_unavailable',

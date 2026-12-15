@@ -9,10 +9,10 @@
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { getGrantsGovService } from '@/services/grants-gov/grants-gov-service.js';
-import { resolveAgencyScope } from '@/services/grants-gov/reference.js';
+import { agencyDiscoveryHints, resolveAgencyScope } from '@/services/grants-gov/reference.js';
 import type { ReferenceCode, ReferenceSnapshot } from '@/services/grants-gov/types.js';
 import { AGENCY_CODE_INPUT, numberFromDigits, optionalText, trimLower } from '../input-schemas.js';
-import { tableCell, tableCodeSpan } from '../render.js';
+import { blockquote, tableCell, tableCodeSpan } from '../render.js';
 
 const TOPICS = [
   'agencies',
@@ -315,9 +315,11 @@ export const grantsgovListReference = tool('grantsgov_list_reference', {
       .string()
       .optional()
       .describe(
-        'Guidance when name_contains matched nothing, or when parent_code has no sub-agencies.',
+        'Paging guidance, advice when name_contains matched nothing or parent_code has no sub-agencies, and hints about separately listed top-level agency codes for parent_code.',
       ),
   },
+
+  enrichmentTrailer: { notice: { render: blockquote } },
 
   errors: [
     {
@@ -379,6 +381,7 @@ export const grantsgovListReference = tool('grantsgov_list_reference', {
     let snapshotDate: string | undefined;
     let referenceCache: ReferenceSnapshot['cache'];
     let leafParent = false;
+    let agencyHints: string[] = [];
 
     if (topic === 'sort_options') {
       entries = [...SORT_ENTRIES];
@@ -401,6 +404,7 @@ export const grantsgovListReference = tool('grantsgov_list_reference', {
         }
         const codes = scope.kind === 'code' ? scope.node.descendants : scope.codes;
         leafParent = codes.length === 0;
+        agencyHints = agencyDiscoveryHints(snapshot, [parentCode]);
         entries = codes.map((code) => agencyEntry(snapshot, code));
       } else {
         const codes =
@@ -440,6 +444,7 @@ export const grantsgovListReference = tool('grantsgov_list_reference', {
         `No ${topic} entry matched "${nameContains}". Try a shorter name or a single distinctive word, or call grantsgov_list_reference with topic ${topic} and no name_contains to browse the full list.`,
       );
     }
+    notices.push(...agencyHints);
     if (notices.length) ctx.enrich.notice(notices.join(' '));
 
     ctx.log.info('Listed reference entries', { topic, count: entries.length });

@@ -110,16 +110,18 @@ export function parseMoney(raw: unknown): number | undefined {
   if (typeof raw !== 'string') return;
   const cleaned = raw.trim().replace(/^\$/, '').replace(/,/g, '');
   if (!/^\d+(?:\.\d+)?$/.test(cleaned)) return;
-  return Number(cleaned);
+  const amount = Number(cleaned);
+  return Number.isFinite(amount) ? amount : undefined;
 }
 
 /** Parses an upstream whole-number string (`"63"`). Anything else → `undefined`. */
 export function parseCount(raw: unknown): number | undefined {
-  if (typeof raw === 'number') return Number.isInteger(raw) && raw >= 0 ? raw : undefined;
+  if (typeof raw === 'number') return Number.isSafeInteger(raw) && raw >= 0 ? raw : undefined;
   if (typeof raw !== 'string') return;
   const cleaned = raw.trim().replace(/,/g, '');
   if (!/^\d+$/.test(cleaned)) return;
-  return Number(cleaned);
+  const count = Number(cleaned);
+  return Number.isSafeInteger(count) ? count : undefined;
 }
 
 /**

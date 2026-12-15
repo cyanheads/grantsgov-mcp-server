@@ -247,7 +247,7 @@ function toSearchResult(
   return { hitCount, hits: oppHits ?? [], facets };
 }
 
-function toFetchResult(status: number, text: string): FetchResult {
+function toFetchResult(status: number, text: string, includeHistory: boolean): FetchResult {
   if (status === 404) return { kind: 'not_found' };
   const data = parseEnvelope(text, 'fetchOpportunity');
   if (typeof data.message === 'string' && /not available/i.test(data.message)) {
@@ -256,8 +256,16 @@ function toFetchResult(status: number, text: string): FetchResult {
     );
   }
   if (typeof data.id === 'number') {
-    const { opportunityHistoryDetails: _history, ...record } = data;
-    return { kind: 'found', record: { ...(record as RawDetail), id: data.id } };
+    const { opportunityHistoryDetails, ...record } = data;
+    return {
+      kind: 'found',
+      record: {
+        ...(record as RawDetail),
+        id: data.id,
+        ...(includeHistory &&
+          Array.isArray(opportunityHistoryDetails) && { opportunityHistoryDetails }),
+      },
+    };
   }
   const messages = Array.isArray(data.errorMessages) ? data.errorMessages : [];
   if (messages.some((m) => typeof m === 'string' && /no record found/i.test(m)))
@@ -280,9 +288,18 @@ export class GrantsGovService {
     return this.post('search2', body, (_status, text) => toSearchResult(text, body), ctx);
   }
 
-  /** One `fetchOpportunity` call, revision history stripped. A miss is `not_found`, never thrown. */
-  fetchOpportunity(opportunityId: number, ctx: Context): Promise<FetchResult> {
-    return this.post('fetchOpportunity', { opportunityId }, toFetchResult, ctx);
+  /** One `fetchOpportunity` call, history stripped unless requested. A miss is `not_found`. */
+  fetchOpportunity(
+    opportunityId: number,
+    ctx: Context,
+    includeHistory = false,
+  ): Promise<FetchResult> {
+    return this.post(
+      'fetchOpportunity',
+      { opportunityId },
+      (status, text) => toFetchResult(status, text, includeHistory),
+      ctx,
+    );
   }
 
   /**

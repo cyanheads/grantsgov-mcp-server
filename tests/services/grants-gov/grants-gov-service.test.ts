@@ -326,6 +326,17 @@ describe('fetchOpportunity', () => {
     expect(await bodyOf(http.calls[0]?.request as Request)).toEqual({ opportunityId: 363423 });
   });
 
+  it('retains history only on request without changing the upstream body', async () => {
+    route(FETCH_URL, ok(DETAIL_HRSA));
+    const result = await service.fetchOpportunity(363423, ctxFor(), true);
+    expect(result).toMatchObject({
+      kind: 'found',
+      record: { opportunityHistoryDetails: [{ forecast: { awardCeiling: '19182000' } }] },
+    });
+    expect(http.calls).toHaveLength(1);
+    expect(await bodyOf(http.calls[0]?.request as Request)).toEqual({ opportunityId: 363423 });
+  });
+
   it('reads the 200 not-found skeleton as not_found, never thrown', async () => {
     route(FETCH_URL, ok(DETAIL_NOT_FOUND));
     await expect(service.fetchOpportunity(999999999, ctxFor())).resolves.toEqual({

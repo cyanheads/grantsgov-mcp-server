@@ -27,6 +27,7 @@ import {
   todayET,
 } from '@/services/grants-gov/normalize.js';
 import {
+  agencyDiscoveryHints,
   encodeAgencyFilter,
   querySubAgencyFacets,
   resolveAgencyScope,
@@ -48,7 +49,7 @@ import {
   rawPattern,
   trimLower,
 } from '../input-schemas.js';
-import { codeSpan, inline, tableCell, tableCodeSpan } from '../render.js';
+import { blockquote, codeSpan, inline, tableCell, tableCodeSpan } from '../render.js';
 
 const DEFAULT_STATUSES: readonly Status[] = ['forecasted', 'posted'];
 
@@ -492,9 +493,15 @@ export const grantsgovSearchOpportunities = tool('grantsgov_search_opportunities
       ),
     effective_keyword: z.string().optional().describe('The keyword as compiled and sent upstream.'),
     applied_filters: AppliedFilters,
-    notice: z.string().optional().describe('Zero-hit or window guidance naming the next call.'),
+    notice: z
+      .string()
+      .optional()
+      .describe(
+        'Paging, zero-hit or closing-window guidance naming the next call, plus hints about separately listed top-level agency codes.',
+      ),
   },
   enrichmentTrailer: {
+    notice: { render: blockquote },
     totalCount: { render: (count) => `**Matching opportunities counted:** ${count}` },
     total_count_kind: {
       render: (kind) =>
@@ -897,6 +904,8 @@ export const grantsgovSearchOpportunities = tool('grantsgov_search_opportunities
     const nextOffset = input.offset + opportunities.length;
     const more = opportunities.length > 0 && nextOffset < total;
     if (more) fragments.push(`More results: call again with offset ${nextOffset}.`);
+    if (input.agencies && snapshot)
+      fragments.push(...agencyDiscoveryHints(snapshot, input.agencies));
     const notice = fragments.join(' ');
 
     ctx.enrich({ totalCount: total, shown: opportunities.length });

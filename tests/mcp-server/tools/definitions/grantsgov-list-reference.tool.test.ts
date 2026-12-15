@@ -352,6 +352,72 @@ describe('input schema', () => {
   });
 });
 
+describe('separate top-level agencies', () => {
+  beforeEach(() => {
+    http.route({
+      method: 'POST',
+      match: SEARCH2_URL,
+      respond: () =>
+        ok(
+          searchData([], 7, {
+            agencies: [
+              {
+                value: 'A',
+                label: 'Arts',
+                count: 6,
+                subAgencyOptions: [
+                  { value: 'A-B', label: 'Arts - Music', count: 2 },
+                  { value: 'A-B-C', label: 'Strings', count: 4 },
+                ],
+              },
+              { value: 'X', label: 'Arts - [Stage](url)\n# Studio &amp; Film', count: 1 },
+            ],
+          }),
+        ),
+    });
+  });
+
+  it('keeps hints outside nested pages, including past the end and empty name matches', async () => {
+    const input = { topic: 'agencies', parent_code: ' a ', limit: 1 };
+    const first = await runToolContract(tool, input);
+    expect(first.structuredContent).toMatchObject({
+      entries: [{ code: 'A-B', total_count: 6 }],
+      totalCount: 2,
+      continuation: { ...input, parent_code: 'A', offset: 1 },
+    });
+    const past = await runToolContract(tool, { ...input, offset: 2 });
+    expect(past.structuredContent).toMatchObject({
+      entries: [],
+      notice: expect.stringContaining('offset 2'),
+    });
+    const empty = await runToolContract(tool, { ...input, name_contains: 'Stage' });
+    expect(empty.structuredContent).toMatchObject({
+      entries: [],
+      notice: expect.stringContaining('No agencies entry'),
+    });
+    const hint =
+      'Grants.gov lists Arts - [Stage](url)\n# Studio & Film under a separate top-level code, X.';
+    for (const result of [first, past, empty]) {
+      expect(result.structuredContent).toMatchObject({ notice: expect.stringContaining(hint) });
+      const text = result.content
+        .filter((b) => b.type === 'text')
+        .map((b) => b.text)
+        .join('\n');
+      expect(renderedTexts(text).join('\n').split(hint)).toHaveLength(2);
+    }
+    expect(http.calls).toHaveLength(2);
+  });
+
+  it.each([{}, { name_contains: 'Arts' }, { parent_code: 'A-B' }, { parent_code: 'X' }])(
+    'omits the hint for %j',
+    async (args) => {
+      const result = await runToolContract(tool, { topic: 'agencies', ...args });
+      expect(result.isError).not.toBe(true);
+      expect(JSON.stringify(result)).not.toContain('separate top-level code');
+    },
+  );
+});
+
 describe('reference paging', () => {
   beforeEach(() => {
     http.route(referenceRoute());

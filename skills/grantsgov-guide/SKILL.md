@@ -1,10 +1,10 @@
 ---
 name: grantsgov-guide
-description: Use grantsgov_* tools to shortlist federal funding, assess applicant fit, review deadlines, or prepare an application checklist. Load before recommending an opportunity as eligible, treating a date as a submission deadline, or claiming application requirements are complete.
+description: Use grantsgov_* tools to shortlist federal funding, assess applicant fit, review deadlines and amendments, or prepare an application checklist. Load before recommending an opportunity as eligible, treating a date as a submission deadline, or claiming application requirements are complete.
 license: Apache-2.0
 metadata:
   author: "cyanheads"
-  version: "1.1"
+  version: "1.2"
 ---
 
 ## Scope
@@ -30,6 +30,8 @@ An assistance listing number (ALN, formerly CFDA) identifies a funding program, 
 
 Translate the user's organization and project into applicant types and subject terms before searching. Use reference vocabulary for categorical filters rather than guessing codes. Include unrestricted opportunities when looking for everything the applicant may pursue; excluding them can hide valid candidates. Opportunities whose eligible applicant types appear only in the eligibility narrative (code 25, "Others") are also missed by an applicant-type search unless include_narrative_eligibility is set; each such match needs its eligibility narrative read through grantsgov_get_opportunity before it counts as a fit. An opportunity listing the applicant's type may also accept other types, so that match alone does not establish exclusive targeting.
 
+Check agency notices before calling a department-wide shortlist complete. Grants.gov lists the Department of Energy’s Office of Science under PAMS, outside DOE. If the user wants both, search both codes together or combine separate searches by numeric opportunity ID. Keep an explicit code search scoped to that code and its descendants.
+
 Treat an empty narrow search as evidence about that query. Review its applied filters and keyword interpretation before concluding the topic has no funding. Use grouped alternatives for synonymous terms; consult the keyword syntax reference when constructing a more complex query.
 
 Read promising records before ranking them against the user's constraints. Award amount and cost sharing require detail review because search cannot filter on them. Compare a requested award against the single-award range, rather than total program funding. Keep an omitted amount or matching requirement unknown; do not turn it into zero or no requirement.
@@ -39,6 +41,12 @@ Read promising records before ranking them against the user's constraints. Award
 Use the closing-window search for posted opportunities. Review forecasts separately when the user also wants upcoming funding: their estimated deadlines are available on detail records, rather than search rows. Keep estimated, placeholder, and unlisted dates separate from confirmed fixed deadlines in the resulting shortlist.
 
 For each recommended opportunity, read the deadline explanation and relevant announcement material before turning the listed date into an actionable submission schedule.
+
+### Trace an amendment
+
+Request history from grantsgov_get_opportunity for the selected numeric ID. Compare the current record with the newest past revision, then work backward through the history pages. Use revision numbers to order changes. Dates can tie, and version numbering can restart when a forecast becomes a posted announcement.
+
+Compare the actual amounts and dates on either side of a change. Distinguish a forecast estimate from a posted deadline. If revisions are missing, report the difference between the available records and leave the exact amendment unresolved. Check the current announcement before acting on a historical deadline.
 
 ### Prepare an application review
 

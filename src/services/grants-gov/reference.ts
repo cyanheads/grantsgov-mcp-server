@@ -94,11 +94,16 @@ export function buildReferenceSnapshot(
   const labels = new Map<string, string>();
   const topOf = new Map<string, string>();
   const topLevelAgencies: string[] = [];
+  const topLevelLabels = new Map<string, string>();
 
   for (const top of all.agencies ?? []) {
     const topCode = trimmed(top.value);
     if (!topCode || labels.has(topCode)) continue;
-    labels.set(topCode, decodeEntities(trimmed(top.label) || topCode));
+    const raw = trimmed(top.label);
+    const label = decodeEntities(raw || topCode);
+    labels.set(topCode, label);
+    const suppliedLabel = raw && label.trim();
+    if (suppliedLabel) topLevelLabels.set(topCode, suppliedLabel);
     topLevelAgencies.push(topCode);
   }
   for (const top of all.agencies ?? []) {
@@ -164,7 +169,36 @@ export function buildReferenceSnapshot(
     fundingInstruments: vocabulary(all.fundingInstruments, open.fundingInstruments),
     statusCounts,
     topLevelAgencies: topLevelAgencies.sort((a, b) => a.localeCompare(b)),
+    topLevelLabels,
   };
+}
+
+/** Label matches suggest separate searches. They never establish agency parentage or counts. */
+export function agencyDiscoveryHints(
+  snapshot: ReferenceSnapshot,
+  selected: readonly string[],
+): string[] {
+  const prefixes: string[] = [];
+  for (const code of selected) {
+    const label = snapshot.topLevelLabels.get(code);
+    if (label) prefixes.push(`${label} - `);
+  }
+  if (!prefixes.length) return [];
+
+  const hints: string[] = [];
+  for (const code of snapshot.topLevelAgencies) {
+    if (selected.includes(code)) continue;
+    const label = snapshot.topLevelLabels.get(code);
+    if (
+      label &&
+      prefixes.some((prefix) => label.startsWith(prefix) && label.length > prefix.length)
+    ) {
+      hints.push(
+        `Grants.gov lists ${label} under a separate top-level code, ${code}. Search ${code} separately or include it in agencies to search that subtree too.`,
+      );
+    }
+  }
+  return hints;
 }
 
 /** What an agency filter value names in the snapshot. */
