@@ -333,6 +333,22 @@ describe('advertised input schemas admit every raw form the descriptions promise
   const reference = advertised(grantsgovListReference.input);
 
   it.each([
+    ['opportunity_ids', get, 363423, ' 344001 ', 0],
+    ['eligibilities', search, 0, ' 7 ', 100],
+  ] as const)(
+    'advertises typed alternatives and preserves numeric bounds for %s',
+    (field, schema, number, digits, invalid) => {
+      const property = schema.properties[field]!;
+      expect(admits(property, [number, digits, ' ', ''])).toBe(true);
+      expect(admits(property, [invalid])).toBe(false);
+      expect(admits(property, [false])).toBe(false);
+      const items = property.anyOf?.find((branch) => branch.type === 'array')?.items;
+      const types = items?.anyOf?.map((branch) => branch.type);
+      expect(types?.sort()).toEqual(['integer', 'string', 'string']);
+    },
+  );
+
+  it.each([
     ['statuses', ' POSTED ', ['posted']],
     ['agencies', ' hhs ', ['HHS']],
     ['eligibilities', '7', ['07']],

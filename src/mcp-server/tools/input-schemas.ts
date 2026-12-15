@@ -18,8 +18,14 @@ export const optionalText = <T extends z.ZodType>(schema: T) =>
   z.preprocess(blankToUndefined, schema.optional());
 
 /** A whole string or list; drop blanks before bounding and validating the remaining members. */
-export const optionalList = <T extends z.ZodType>(item: T, max: number) =>
-  z
+export const optionalList = <T extends z.ZodType>(item: T, max: number) => {
+  // Flatten integer/string alternatives beside the blank so every anyOf branch has a type.
+  let raw: z.core.$ZodType = item;
+  while (raw instanceof z.ZodPipe) raw = raw.in;
+  const alternatives = raw instanceof z.ZodUnion ? raw.options : [item];
+  const member = z.union([...alternatives, z.string().regex(/^\s*$/)]);
+
+  return z
     .preprocess(
       (value) => {
         if (typeof value === 'string') value = [value];
@@ -32,7 +38,7 @@ export const optionalList = <T extends z.ZodType>(item: T, max: number) =>
        * Schema probes catch callbacks without a context; no default is advertised.
        */
       z
-        .union([z.string(), z.array(z.union([item, z.string().regex(/^\s*$/)]))])
+        .union([z.string(), z.array(member)])
         .optional()
         .transform((value): unknown => value)
         .catch((ctx: z.core.$ZodCatchCtx | undefined) => ctx?.value),
@@ -43,6 +49,7 @@ export const optionalList = <T extends z.ZodType>(item: T, max: number) =>
         z.array(item).max(max, `Pass at most ${max} nonblank entries.`).optional(),
       ),
     );
+};
 
 /**
  * Preprocess for number inputs: blank reads as unset, and a digit string (`"30"`)
