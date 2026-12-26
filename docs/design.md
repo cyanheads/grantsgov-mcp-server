@@ -398,7 +398,9 @@ Every record's `pages` is keyed by those six offset input names, plus `history_o
 
 Use the entry’s `revision` in descending order, retaining gaps and tied dates. In 337086 the forecast at revision 1 and the synopsis at revision 2 both have version 1. Revision numbers survive that transition. The offset counts available rows, so a missing revision number does not skip a row. The next call for history carries one numeric id, `include_history: true` and the next `history_offset`.
 
-Read each entry’s own `synopsis` or `forecast` for `doc_type`, the calendar date of `createTimeStamp` (`updated`), `modComments` (`note`), the close date, total funding, award limits and applicant-type codes. Flag forecast close dates as estimates. Map the corresponding `synopsisModifiedFields` or `forecastModifiedFields` into `changed` using the latest-revision mapping. Keep zeroes and omit missing fields. Exclude historical narrative bodies.
+Read each entry’s own `synopsis` or `forecast` for `doc_type`, the calendar date of `createTimeStamp` (`updated`), `modComments` (`note`), the close date, total funding, award limits and applicant-type codes. Map the corresponding `synopsisModifiedFields` or `forecastModifiedFields` into `changed` using the latest-revision mapping. Posting, archive, response and forecast estimate date names with and without the `Str` suffix map to the same public field before deduplication. Keep zeroes and omit missing fields. Exclude historical narrative bodies.
+
+Classify a parsed historical `close_date` against the same US Eastern year as the current record. A year at least 25 years ahead is a `placeholder`, otherwise the date is `fixed`. Keep `close_date_is_estimate` independent of that classification so a forecast remains an estimate. Omit all three fields when the date is missing or invalid.
 
 `pages.history_offset.total` counts usable rows. When the reported count exceeds that total or an entry is unusable, `incomplete: true` flags the gap. An explicit empty list or past-end offset yields `[]` with no continuation. An unavailable or wholly unusable list leaves both `revision_history` and the page total absent.
 

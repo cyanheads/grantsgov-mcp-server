@@ -4,7 +4,12 @@
  */
 import { z } from '@cyanheads/mcp-ts-core';
 import { htmlToText } from '@/services/grants-gov/html-to-text.js';
-import { parseLongDate, parseMoney, parseStrDate } from '@/services/grants-gov/normalize.js';
+import {
+  closeDateKind,
+  parseLongDate,
+  parseMoney,
+  parseStrDate,
+} from '@/services/grants-gov/normalize.js';
 
 /** Maximum prior revisions returned per opportunity. */
 export const HISTORY_CAP = 10;
@@ -24,6 +29,12 @@ export const Revision = z
       .optional()
       .describe('Reported changes using public field names or upstream: for unknown names.'),
     close_date: z.string().optional().describe('Closing date at this revision, YYYY-MM-DD.'),
+    close_date_kind: z
+      .enum(['fixed', 'placeholder'])
+      .optional()
+      .describe(
+        'Present with close_date. A placeholder is a far-future stand-in. A fixed date can still be a forecast estimate.',
+      ),
     close_date_is_estimate: z.boolean().optional().describe('True for a forecast closing date.'),
     estimated_total_funding_usd: z.number().optional().describe('Estimated total funding in USD.'),
     award_ceiling_usd: z.number().optional().describe('Maximum award in USD.'),
@@ -37,6 +48,9 @@ export const Revision = z
 
 const REVISION_FIELDS = new Map(
   Object.entries({
+    opportunityNumber: 'opportunity_number',
+    opportunityTitle: 'title',
+    cfdas: 'assistance_listings',
     responseDate: 'close_date',
     responseDateStr: 'close_date',
     responseDateDesc: 'close_date_explanation',
@@ -59,14 +73,19 @@ const REVISION_FIELDS = new Map(
     fundingInstruments: 'funding_instruments',
     fundingDescLinkUrl: 'additional_info_url',
     fundingDescLinkDesc: 'additional_info_label',
+    postingDate: 'posted_date',
     postingDateStr: 'posted_date',
+    archiveDate: 'archive_date',
     archiveDateStr: 'archive_date',
     lastUpdatedDate: 'last_updated',
     estApplicationResponseDate: 'close_date',
     estApplicationResponseDateStr: 'close_date',
     estApplicationResponseDateDesc: 'close_date_explanation',
+    estSynopsisPostingDate: 'forecast_estimates.est_post_date',
     estSynopsisPostingDateStr: 'forecast_estimates.est_post_date',
+    estAwardDate: 'forecast_estimates.est_award_date',
     estAwardDateStr: 'forecast_estimates.est_award_date',
+    estProjectStartDate: 'forecast_estimates.est_project_start_date',
     estProjectStartDateStr: 'forecast_estimates.est_project_start_date',
     fiscalYear: 'forecast_estimates.fiscal_year',
   }),
@@ -133,7 +152,12 @@ function entryOf(raw: unknown) {
 }
 
 /** Sort by the opportunity revision, never the per-document version or day. Normalize text on the selected page only. */
-export function revisionHistory(source: unknown[] | undefined, reported: number, offset: number) {
+export function revisionHistory(
+  source: unknown[] | undefined,
+  reported: number,
+  offset: number,
+  today: string,
+) {
   if (!source) return { incomplete: reported > 0 };
   const entries = source.flatMap(entryOf).sort((a, b) => b.revision - a.revision);
   const total = entries.length;
@@ -147,6 +171,7 @@ export function revisionHistory(source: unknown[] | undefined, reported: number,
       const close = parseStrDate(
         forecast ? block.estApplicationResponseDateStr : block.responseDateStr,
       );
+      const kind = closeDateKind(close, today);
       const note = revisionNote(block.modComments);
       const changed = revisionChanges(fields);
       const ceiling = parseMoney(block.awardCeiling);
@@ -159,7 +184,11 @@ export function revisionHistory(source: unknown[] | undefined, reported: number,
         revision,
         doc_type,
         ...(updated && { updated }),
-        ...(close && { close_date: close, close_date_is_estimate: forecast }),
+        ...(kind !== 'none_listed' && {
+          close_date: close,
+          close_date_kind: kind,
+          close_date_is_estimate: forecast,
+        }),
         ...(note && { note }),
         ...(changed.length > 0 && { changed }),
         ...(ceiling !== undefined && { award_ceiling_usd: ceiling }),

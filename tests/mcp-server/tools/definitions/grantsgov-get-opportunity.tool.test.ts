@@ -18,7 +18,7 @@ import {
   getEnrichment,
   runToolContract,
 } from '@cyanheads/mcp-ts-core/testing';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { grantsgovGetOpportunity } from '@/mcp-server/tools/definitions/grantsgov-get-opportunity.tool.js';
 import { blockquote } from '@/mcp-server/tools/render.js';
 import {
@@ -873,6 +873,156 @@ describe('revision history', () => {
     return { record, result, markdown, fences };
   }
 
+  it('maps listed date fields in source order without stripping arbitrary suffixes', async () => {
+    serveDetails({
+      363423: {
+        ...DETAIL_HRSA,
+        synopsisModifiedFields: [
+          'archiveDateStr',
+          'postingDateStr',
+          'archiveDateStr',
+          'applicantTypesStr',
+        ],
+        opportunityHistoryDetails: [
+          {
+            revision: 1,
+            forecast: {},
+            forecastModifiedFields: [
+              'estSynopsisPostingDateStr',
+              'estAwardDateStr',
+              'estProjectStartDateStr',
+              'estApplicationResponseDateStr',
+              'futureDateStr',
+            ],
+          },
+        ],
+      },
+    });
+    const { record, markdown } = await read({});
+    expect(record.last_revision_changed).toEqual([
+      'archive_date',
+      'posted_date',
+      'upstream:applicantTypesStr',
+    ]);
+    expect(renderedTexts(markdown).flatMap((text) => text.split('\n'))).toContain(
+      'Latest revision changed: archive_date, posted_date, upstream:applicantTypesStr',
+    );
+    expect(record.revision_history?.[0]?.changed).toEqual([
+      'forecast_estimates.est_post_date',
+      'forecast_estimates.est_award_date',
+      'forecast_estimates.est_project_start_date',
+      'close_date',
+      'upstream:futureDateStr',
+    ]);
+  });
+
+  it('maps changed fields on the current record and in history, merging date aliases', async () => {
+    serveDetails({
+      363423: {
+        ...DETAIL_HRSA,
+        synopsisModifiedFields: [
+          'opportunityNumber',
+          'archiveDate',
+          'postingDate',
+          'opportunityTitle',
+          'cfdas',
+          'sendEmail',
+        ],
+        opportunityHistoryDetails: [
+          {
+            revision: 1,
+            forecast: {},
+            forecastModifiedFields: [
+              'sendEmail',
+              'archiveDate',
+              'estSynopsisPostingDate',
+              'estApplicationResponseDate',
+              'estAwardDate',
+              'estProjectStartDate',
+              'archiveDateStr',
+              'estAwardDateStr',
+              'modComments',
+            ],
+          },
+        ],
+      },
+    });
+    const { record, markdown } = await read({ include_history: false });
+    expect(record).not.toHaveProperty('revision_history');
+    expect(record.last_revision_changed).toEqual([
+      'opportunity_number',
+      'archive_date',
+      'posted_date',
+      'title',
+      'assistance_listings',
+      'upstream:sendEmail',
+    ]);
+    expect(renderedTexts(markdown).flatMap((text) => text.split('\n'))).toContain(
+      'Latest revision changed: opportunity_number, archive_date, posted_date, title, assistance_listings, upstream:sendEmail',
+    );
+    const history = await read({});
+    expect(history.record.revision_history?.[0]?.changed).toEqual([
+      'upstream:sendEmail',
+      'archive_date',
+      'forecast_estimates.est_post_date',
+      'close_date',
+      'forecast_estimates.est_award_date',
+      'forecast_estimates.est_project_start_date',
+      'upstream:modComments',
+    ]);
+  });
+
+  it('classifies each historical date against the current Eastern year across pages', async ({
+    onTestFinished,
+  }) => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    // Still 2026 in New York.
+    vi.setSystemTime(new Date('2027-01-01T03:00:00Z'));
+    serveDetails({
+      363423: {
+        ...DETAIL_HRSA,
+        opportunityHistoryDetails: [
+          ...Array.from({ length: 9 }, (_, i) => ({ revision: i + 4, synopsis: {} })),
+          { revision: 3, synopsis: { responseDateStr: '2099-01-01-00-00-00' } },
+          { revision: 2, forecast: { estApplicationResponseDateStr: '2051-01-01' } },
+          { revision: 1, synopsis: { responseDateStr: '2050-12-31' } },
+          { revision: 0, synopsis: { responseDateStr: '2099-02-30' } },
+        ],
+      },
+    });
+    const { record } = await read({});
+    expect(record.revision_history?.at(-1)).toEqual({
+      revision: 3,
+      doc_type: 'synopsis',
+      close_date: '2099-01-01',
+      close_date_kind: 'placeholder',
+      close_date_is_estimate: false,
+    });
+    const continuation = record.pages.history_offset?.continuation;
+    if (!continuation) throw new Error('Missing history continuation');
+    const next = await read(continuation.arguments);
+    expect(next.record.revision_history).toEqual([
+      {
+        revision: 2,
+        doc_type: 'forecast',
+        close_date: '2051-01-01',
+        close_date_kind: 'placeholder',
+        close_date_is_estimate: true,
+      },
+      {
+        revision: 1,
+        doc_type: 'synopsis',
+        close_date: '2050-12-31',
+        close_date_kind: 'fixed',
+        close_date_is_estimate: false,
+      },
+      { revision: 0, doc_type: 'synopsis' },
+    ]);
+  });
+
   it('uses each entry’s own revision, block and change list, preserving ties, gaps and literal text', async () => {
     const stamp = 'Nov 10, 2026 11:21:31 PM EST';
     serveDetails({
@@ -936,6 +1086,7 @@ describe('revision history', () => {
         doc_type: 'synopsis',
         updated: '2026-11-10',
         close_date: '2026-12-30',
+        close_date_kind: 'fixed',
         close_date_is_estimate: false,
         estimated_total_funding_usd: 500000000,
         award_ceiling_usd: 0,
@@ -947,6 +1098,7 @@ describe('revision history', () => {
         doc_type: 'forecast',
         updated: '2026-11-10',
         close_date: '2026-01-15',
+        close_date_kind: 'fixed',
         close_date_is_estimate: true,
         estimated_total_funding_usd: 300000000,
         award_floor_usd: 0,

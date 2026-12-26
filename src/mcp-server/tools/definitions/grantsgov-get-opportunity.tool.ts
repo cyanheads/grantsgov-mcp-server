@@ -592,7 +592,7 @@ function toRecord(
   );
   const pastCount = (raw.synopsisHistCount ?? 0) + (raw.forecastHistCount ?? 0);
   const history = offsets.include_history
-    ? revisionHistory(raw.opportunityHistoryDetails, pastCount, offsets.history_offset ?? 0)
+    ? revisionHistory(raw.opportunityHistoryDetails, pastCount, offsets.history_offset ?? 0, today)
     : undefined;
 
   const ceiling = parseMoney(block.awardCeiling);
