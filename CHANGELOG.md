@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.2.3](changelog/0.2.x/0.2.3.md) — 2026-12-26
+
+Opportunity history flags placeholder deadlines, and revision lists use public field names for dates, opportunity numbers, titles and assistance listings.
+
 ## [0.2.2](changelog/0.2.x/0.2.2.md) — 2026-12-14
 
 Agency lookups flag separately listed codes, and opportunity records can show how funding and deadlines changed across revisions.
